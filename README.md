@@ -7,6 +7,7 @@ A desktop electronic health records application built with Python, PyQt6, and Po
 - Add, view, update, and delete patient records.
 - Add and view appointments.
 - Add and view medicines.
+- Refresh displayed tables from the connected PostgreSQL database.
 - Search the displayed record tables.
 - Browse other tables in the connected PostgreSQL database.
 - Validate record data in the application models.

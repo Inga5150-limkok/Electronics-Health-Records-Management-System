@@ -47,6 +47,9 @@ class PRMSMainWindow(QMainWindow):
             sys.exit(1)
 
         self.selected_patient_id: int | None = None
+        self.table_searches: dict[QTableWidget, QLineEdit] = {}
+        self.database_table_widgets: dict[tuple[str, str], QTableWidget] = {}
+        self.database_table_errors: dict[tuple[str, str], QLabel] = {}
 
         central_widget = QWidget()
         central_widget.setObjectName("mainContainer")
@@ -219,6 +222,7 @@ class PRMSMainWindow(QMainWindow):
             "Select a record to review or update its details.",
             self.patients_table,
             "Search patients by name, ID, phone or address...",
+            self.load_patients,
         )
         layout.addWidget(self.patients_table, 1)
 
@@ -264,7 +268,7 @@ class PRMSMainWindow(QMainWindow):
             new_id = self.db.add_patient(patient)
             self.registry.add_record(new_id, patient)
             self.clear_patient_form()
-            self.load_patients()
+            self.refresh_all_data()
             QMessageBox.information(self, "Success", f"Added {patient.get_summary()}")
         except Exception as exc:
             QMessageBox.warning(self, "Validation / Database Error", str(exc))
@@ -288,7 +292,7 @@ class PRMSMainWindow(QMainWindow):
             self.db.update_patient(patient)
             self.registry.update_record(self.selected_patient_id, patient)
             self.clear_patient_form()
-            self.load_patients()
+            self.refresh_all_data()
             QMessageBox.information(self, "Updated", f"Updated {patient.get_summary()}")
         except Exception as exc:
             QMessageBox.warning(self, "Update Error", str(exc))
@@ -307,7 +311,7 @@ class PRMSMainWindow(QMainWindow):
                 self.db.delete_patient(self.selected_patient_id)
                 self.registry.delete_record(self.selected_patient_id)
                 self.clear_patient_form()
-                self.load_patients()
+                self.refresh_all_data()
                 QMessageBox.information(self, "Deleted", "Patient record removed.")
             except Exception as exc:
                 QMessageBox.warning(
@@ -336,6 +340,7 @@ class PRMSMainWindow(QMainWindow):
             ]
             for col_idx, val in enumerate(values):
                 self.patients_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
+        self._apply_table_filter(self.patients_table)
 
     # =========================================================
     # TAB 2: APPOINTMENTS
@@ -397,6 +402,7 @@ class PRMSMainWindow(QMainWindow):
             "Keep upcoming visits and their status easy to review.",
             self.appointments_table,
             "Search appointments by ID, patient, date or reason...",
+            self.load_appointments,
         )
         layout.addWidget(self.appointments_table, 1)
 
@@ -413,7 +419,7 @@ class PRMSMainWindow(QMainWindow):
             self.db.add_appointment(appointment)
             self.a_date.clear()
             self.a_reason.clear()
-            self.load_appointments()
+            self.refresh_all_data()
             QMessageBox.information(self, "Success", appointment.get_summary())
         except Exception as exc:
             QMessageBox.warning(self, "Appointment Error", str(exc))
@@ -433,7 +439,7 @@ class PRMSMainWindow(QMainWindow):
             ]
             for col_idx, val in enumerate(values):
                 self.appointments_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
-
+        self._apply_table_filter(self.appointments_table)
 
     # =========================================================
     # TAB 3: MEDICINES
@@ -506,6 +512,7 @@ class PRMSMainWindow(QMainWindow):
             "Browse medicine details and stock reorder thresholds.",
             self.medicines_table,
             "Search medicines by name, category or form...",
+            self.load_medicines,
         )
         layout.addWidget(self.medicines_table, 1)
 
@@ -525,7 +532,7 @@ class PRMSMainWindow(QMainWindow):
             for field in (self.m_name, self.m_category, self.m_strength, self.m_form, self.m_desc):
                 field.clear()
             self.m_reorder.setValue(10)
-            self.load_medicines()
+            self.refresh_all_data()
             QMessageBox.information(self, "Success", med.get_summary())
         except Exception as exc:
             QMessageBox.warning(self, "Medicine Error", str(exc))
@@ -546,11 +553,45 @@ class PRMSMainWindow(QMainWindow):
             ]
             for col_idx, val in enumerate(values):
                 self.medicines_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
+        self._apply_table_filter(self.medicines_table)
 
     def load_all_data(self):
         self.load_patients()
         self.load_appointments()
         self.load_medicines()
+
+    def refresh_all_data(self):
+        loaders = [
+            ("Patients", self.load_patients),
+            ("Appointments", self.load_appointments),
+            ("Medicines", self.load_medicines),
+        ]
+        loaders.extend(
+            (
+                f"{schema_name}.{table_name}",
+                lambda schema_name=schema_name, table_name=table_name, table=table:
+                    self._load_database_table(schema_name, table_name, table),
+            )
+            for (schema_name, table_name), table in self.database_table_widgets.items()
+        )
+
+        errors = []
+        for label, loader in loaders:
+            try:
+                loader()
+            except Exception as exc:
+                errors.append(f"{label}: {exc}")
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Refresh Error",
+                "Some records could not be refreshed:\n" + "\n".join(errors),
+            )
+
+    def _apply_table_filter(self, table: QTableWidget):
+        search = self.table_searches.get(table)
+        if search is not None:
+            self._filter_table(table, search.text())
 
     @staticmethod
     def _configure_data_table(table_widget: QTableWidget):
@@ -570,6 +611,7 @@ class PRMSMainWindow(QMainWindow):
         subtitle: str,
         table: QTableWidget,
         placeholder: str,
+        refresh_callback=None,
     ):
         heading = QHBoxLayout()
         title_layout = QVBoxLayout()
@@ -589,7 +631,23 @@ class PRMSMainWindow(QMainWindow):
             lambda text, current_table=table: self._filter_table(current_table, text)
         )
         heading.addWidget(search)
+        self.table_searches[table] = search
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(
+            lambda _checked=False, callback=refresh_callback:
+                self._refresh_page(callback)
+        )
+        heading.addWidget(refresh)
         layout.addLayout(heading)
+
+    def _refresh_page(self, callback):
+        if callback is None:
+            self.refresh_all_data()
+            return
+        try:
+            callback()
+        except Exception as exc:
+            QMessageBox.warning(self, "Refresh Error", str(exc))
 
     @staticmethod
     def _filter_table(table: QTableWidget, query: str):
@@ -629,34 +687,30 @@ class PRMSMainWindow(QMainWindow):
             table_widget.horizontalHeader().setSectionResizeMode(
                 QHeaderView.ResizeMode.Stretch
             )
+            self.database_table_widgets[(schema_name, table_name)] = table_widget
+            self._add_table_heading(
+                layout,
+                table_name.replace("_", " ").title(),
+                f"Read-only records from {schema_name}.{table_name}.",
+                table_widget,
+                f"Search {table_name} records...",
+                lambda schema_name=schema_name, table_name=table_name, table=table_widget:
+                    self._load_database_table(schema_name, table_name, table),
+            )
 
+            layout.addWidget(table_widget)
             try:
-                columns, rows = self.db.get_table_data(schema_name, table_name)
-                table_widget.setColumnCount(len(columns))
-                table_widget.setHorizontalHeaderLabels(columns)
-                table_widget.setRowCount(len(rows))
-                for row_index, row in enumerate(rows):
-                    for column_index, value in enumerate(row):
-                        text = "" if value is None else str(value)
-                        table_widget.setItem(
-                            row_index, column_index, QTableWidgetItem(text)
-                        )
-                self._add_table_heading(
-                    layout,
-                    table_name.replace("_", " ").title(),
-                    f"Read-only records from {schema_name}.{table_name}.",
-                    table_widget,
-                    f"Search {table_name} records...",
-                )
-                layout.addWidget(table_widget)
-                if table_name == "users":
-                    privacy_note = QLabel("Password hashes are hidden.")
-                    privacy_note.setObjectName("privacyNote")
-                    layout.addWidget(privacy_note)
+                self._load_database_table(schema_name, table_name, table_widget)
             except Exception as exc:
-                layout.addWidget(
-                    QLabel(f"Could not load {schema_name}.{table_name}:\n{exc}")
+                error_label = QLabel(
+                    f"Could not load {schema_name}.{table_name}:\n{exc}"
                 )
+                self.database_table_errors[(schema_name, table_name)] = error_label
+                layout.addWidget(error_label)
+            if table_name == "users":
+                privacy_note = QLabel("Password hashes are hidden.")
+                privacy_note.setObjectName("privacyNote")
+                layout.addWidget(privacy_note)
 
             tab_name = table_name.replace("_", " ").title()
             if schema_name != "public":
@@ -665,6 +719,25 @@ class PRMSMainWindow(QMainWindow):
             self.tabs.setTabToolTip(
                 self.tabs.count() - 1, f"Read-only view of {schema_name}.{table_name}"
             )
+
+    def _load_database_table(
+        self, schema_name: str, table_name: str, table_widget: QTableWidget
+    ):
+        columns, rows = self.db.get_table_data(schema_name, table_name)
+        table_widget.setColumnCount(len(columns))
+        table_widget.setHorizontalHeaderLabels(columns)
+        table_widget.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column_index, value in enumerate(row):
+                text = "" if value is None else str(value)
+                table_widget.setItem(
+                    row_index, column_index, QTableWidgetItem(text)
+                )
+        self._apply_table_filter(table_widget)
+        error_label = self.database_table_errors.pop((schema_name, table_name), None)
+        if error_label is not None:
+            error_label.hide()
+            error_label.deleteLater()
 
     def closeEvent(self, event):
         self.db.close()
