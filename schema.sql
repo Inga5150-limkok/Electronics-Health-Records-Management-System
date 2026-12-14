@@ -13,10 +13,49 @@ CREATE TABLE IF NOT EXISTS patients (
     registration_date DATE NOT NULL DEFAULT CURRENT_DATE
 );
 
+CREATE TABLE IF NOT EXISTS departments (
+    department_id SERIAL PRIMARY KEY,
+    department_name TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS staff (
+    staff_id SERIAL PRIMARY KEY,
+    department_id INTEGER NOT NULL REFERENCES departments(department_id),
+    first_name TEXT NOT NULL,
+    last_name TEXT NOT NULL,
+    job_title TEXT NOT NULL,
+    phone TEXT,
+    email TEXT
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id SERIAL PRIMARY KEY,
+    staff_id INTEGER NOT NULL UNIQUE REFERENCES staff(staff_id) ON DELETE CASCADE,
+    username TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (
+        role IN ('Administrator', 'Receptionist', 'Medical Staff', 'Pharmacist')
+    ),
+    password_hash TEXT NOT NULL
+);
+
+INSERT INTO departments (department_name)
+VALUES ('General Practice')
+ON CONFLICT (department_name) DO NOTHING;
+
+INSERT INTO staff (
+    department_id, first_name, last_name, job_title, phone, email
+)
+SELECT department_id, 'Demo', 'Doctor', 'General Practitioner', '', ''
+FROM departments
+WHERE department_name = 'General Practice'
+AND NOT EXISTS (
+    SELECT 1 FROM staff WHERE staff_id = 1
+);
+
 CREATE TABLE IF NOT EXISTS appointments (
     appointment_id SERIAL PRIMARY KEY,
     patient_id INTEGER NOT NULL REFERENCES patients(patient_id),
-    staff_id INTEGER NOT NULL,
+    staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
     appointment_date TIMESTAMP NOT NULL,
     reason TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'Scheduled' CHECK (
@@ -33,3 +72,12 @@ CREATE TABLE IF NOT EXISTS medicines (
     reorder_level INTEGER NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
     description TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_patients_name
+    ON patients (last_name, first_name);
+CREATE INDEX IF NOT EXISTS idx_appointments_patient
+    ON appointments (patient_id);
+CREATE INDEX IF NOT EXISTS idx_appointments_staff
+    ON appointments (staff_id);
+CREATE INDEX IF NOT EXISTS idx_appointments_date
+    ON appointments (appointment_date);

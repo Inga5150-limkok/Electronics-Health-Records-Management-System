@@ -29,6 +29,8 @@ from styles import CLINICAL_TEAL_QSS
 class PRMSMainWindow(QMainWindow):
     """Main PyQt6 desktop interface for the Electronic Health Records system."""
 
+    PAGE_SIZE = 10
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Electronic Health Records Management System")
@@ -47,7 +49,14 @@ class PRMSMainWindow(QMainWindow):
             sys.exit(1)
 
         self.selected_patient_id: int | None = None
+        self.selected_appointment_id: int | None = None
+        self.selected_medicine_id: int | None = None
         self.table_searches: dict[QTableWidget, QLineEdit] = {}
+        self.table_records: dict[QTableWidget, list[list[str]]] = {}
+        self.table_page_indices: dict[QTableWidget, int] = {}
+        self.table_page_controls: dict[
+            QTableWidget, tuple[QPushButton, QLabel, QPushButton]
+        ] = {}
         self.database_table_widgets: dict[tuple[str, str], QTableWidget] = {}
         self.database_table_errors: dict[tuple[str, str], QLabel] = {}
 
@@ -268,7 +277,10 @@ class PRMSMainWindow(QMainWindow):
             new_id = self.db.add_patient(patient)
             self.registry.add_record(new_id, patient)
             self.clear_patient_form()
-            self.refresh_all_data()
+            self.table_searches[self.patients_table].clear()
+            self.load_patients()
+            self.db.sync_sequence("patients", "patient_id")
+            self._show_last_table_page(self.patients_table)
             QMessageBox.information(self, "Success", f"Added {patient.get_summary()}")
         except Exception as exc:
             QMessageBox.warning(self, "Validation / Database Error", str(exc))
@@ -292,7 +304,8 @@ class PRMSMainWindow(QMainWindow):
             self.db.update_patient(patient)
             self.registry.update_record(self.selected_patient_id, patient)
             self.clear_patient_form()
-            self.refresh_all_data()
+            self.load_patients()
+            self._show_last_table_page(self.patients_table)
             QMessageBox.information(self, "Updated", f"Updated {patient.get_summary()}")
         except Exception as exc:
             QMessageBox.warning(self, "Update Error", str(exc))
@@ -309,9 +322,10 @@ class PRMSMainWindow(QMainWindow):
         if confirm == QMessageBox.StandardButton.Yes:
             try:
                 self.db.delete_patient(self.selected_patient_id)
-                self.registry.delete_record(self.selected_patient_id)
+                self.registry.delete_record(self.selected_patient_id, Patient)
                 self.clear_patient_form()
-                self.refresh_all_data()
+                self.load_patients()
+                self._show_last_table_page(self.patients_table)
                 QMessageBox.information(self, "Deleted", "Patient record removed.")
             except Exception as exc:
                 QMessageBox.warning(
@@ -322,25 +336,25 @@ class PRMSMainWindow(QMainWindow):
 
     def load_patients(self):
         patients = self.db.get_all_patients()
-        self.patients_table.setRowCount(len(patients))
         self.summary_labels["patients"].setText(str(len(patients)))
-        for row_idx, p in enumerate(patients):
+        records = []
+        for p in patients:
             if p.entity_id is not None:
                 self.registry.add_record(p.entity_id, p)
-            values = [
-                str(p.entity_id),
-                p.first_name,
-                p.last_name,
-                p.date_of_birth.isoformat(),
-                p.gender,
-                p.phone,
-                p.address,
-                p.emergency_contact_name,
-                p.emergency_contact_phone,
-            ]
-            for col_idx, val in enumerate(values):
-                self.patients_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
-        self._apply_table_filter(self.patients_table)
+            records.append(
+                [
+                    str(p.entity_id),
+                    p.first_name,
+                    p.last_name,
+                    p.date_of_birth.isoformat(),
+                    p.gender,
+                    p.phone,
+                    p.address,
+                    p.emergency_contact_name,
+                    p.emergency_contact_phone,
+                ]
+            )
+        self._set_table_records(self.patients_table, records)
 
     # =========================================================
     # TAB 2: APPOINTMENTS
@@ -360,11 +374,13 @@ class PRMSMainWindow(QMainWindow):
         self.a_staff_id = QSpinBox()
         self.a_staff_id.setMinimum(1)
         self.a_staff_id.setMaximum(999999)
-        self.a_staff_id.setValue(2)
+        self.a_staff_id.setValue(1)
 
         self.a_date = QLineEdit()
         self.a_date.setPlaceholderText("YYYY-MM-DD HH:MM:SS (e.g. 2026-11-20 09:30:00)")
         self.a_reason = QLineEdit()
+        self.a_status = QComboBox()
+        self.a_status.addItems(Appointment.VALID_STATUSES)
 
         form_layout.addWidget(QLabel("Patient ID *"), 0, 0)
         form_layout.addWidget(self.a_patient_id, 0, 1)
@@ -374,14 +390,28 @@ class PRMSMainWindow(QMainWindow):
         form_layout.addWidget(self.a_date, 1, 1)
         form_layout.addWidget(QLabel("Reason *"), 1, 2)
         form_layout.addWidget(self.a_reason, 1, 3)
+        form_layout.addWidget(QLabel("Status"), 2, 0)
+        form_layout.addWidget(self.a_status, 2, 1)
         form_layout.setColumnStretch(1, 1)
         form_layout.setColumnStretch(3, 1)
         layout.addWidget(form_group)
 
+        appointment_buttons = QHBoxLayout()
         btn_add = QPushButton("Schedule Appointment")
         btn_add.setObjectName("primaryButton")
         btn_add.clicked.connect(self.handle_add_appointment)
-        layout.addWidget(btn_add)
+        btn_update = QPushButton("Update Appointment")
+        btn_update.clicked.connect(self.handle_update_appointment)
+        btn_delete = QPushButton("Delete Appointment")
+        btn_delete.setObjectName("dangerButton")
+        btn_delete.clicked.connect(self.handle_delete_appointment)
+        btn_clear = QPushButton("Clear")
+        btn_clear.clicked.connect(self.clear_appointment_form)
+        appointment_buttons.addWidget(btn_add)
+        appointment_buttons.addWidget(btn_update)
+        appointment_buttons.addWidget(btn_delete)
+        appointment_buttons.addWidget(btn_clear)
+        layout.addLayout(appointment_buttons)
 
         self.appointments_table = QTableWidget()
         self._configure_data_table(self.appointments_table)
@@ -391,6 +421,7 @@ class PRMSMainWindow(QMainWindow):
         )
         for column, width in enumerate((72, 110, 100, 190, 300, 130)):
             self.appointments_table.setColumnWidth(column, width)
+        self.appointments_table.cellClicked.connect(self.on_appointment_row_clicked)
         self.appointments_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -417,29 +448,91 @@ class PRMSMainWindow(QMainWindow):
                 reason=self.a_reason.text(),
             )
             self.db.add_appointment(appointment)
-            self.a_date.clear()
-            self.a_reason.clear()
-            self.refresh_all_data()
+            self.clear_appointment_form()
+            self.table_searches[self.appointments_table].clear()
+            self.load_appointments()
+            self.db.sync_sequence("appointments", "appointment_id")
+            self._show_last_table_page(self.appointments_table)
             QMessageBox.information(self, "Success", appointment.get_summary())
         except Exception as exc:
             QMessageBox.warning(self, "Appointment Error", str(exc))
 
+    def on_appointment_row_clicked(self, row: int, _col: int):
+        self.selected_appointment_id = int(
+            self.appointments_table.item(row, 0).text()
+        )
+        self.a_patient_id.setValue(
+            int(self.appointments_table.item(row, 1).text())
+        )
+        self.a_staff_id.setValue(int(self.appointments_table.item(row, 2).text()))
+        self.a_date.setText(self.appointments_table.item(row, 3).text())
+        self.a_reason.setText(self.appointments_table.item(row, 4).text())
+        self.a_status.setCurrentText(self.appointments_table.item(row, 5).text())
+
+    def clear_appointment_form(self):
+        self.selected_appointment_id = None
+        self.a_patient_id.setValue(1)
+        self.a_staff_id.setValue(1)
+        self.a_date.clear()
+        self.a_reason.clear()
+        self.a_status.setCurrentIndex(0)
+
+    def handle_update_appointment(self):
+        if self.selected_appointment_id is None:
+            QMessageBox.warning(self, "No Selection", "Click an appointment row first.")
+            return
+        try:
+            appointment = Appointment(
+                appointment_id=self.selected_appointment_id,
+                patient_id=self.a_patient_id.value(),
+                staff_id=self.a_staff_id.value(),
+                appointment_date=datetime.fromisoformat(self.a_date.text().strip()),
+                reason=self.a_reason.text(),
+                status=self.a_status.currentText(),
+            )
+            self.db.update_appointment(appointment)
+            self.registry.update_record(self.selected_appointment_id, appointment)
+            self.clear_appointment_form()
+            self.load_appointments()
+            QMessageBox.information(self, "Updated", "Appointment record updated.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Update Error", str(exc))
+
+    def handle_delete_appointment(self):
+        if self.selected_appointment_id is None:
+            QMessageBox.warning(self, "No Selection", "Click an appointment row first.")
+            return
+        confirm = QMessageBox.question(
+            self,
+            "Confirm Delete",
+            f"Delete Appointment #{self.selected_appointment_id}?",
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            try:
+                self.db.delete_appointment(self.selected_appointment_id)
+                self.registry.delete_record(self.selected_appointment_id, Appointment)
+                self.clear_appointment_form()
+                self.load_appointments()
+                QMessageBox.information(self, "Deleted", "Appointment record removed.")
+            except Exception as exc:
+                QMessageBox.warning(self, "Delete Error", str(exc))
+
     def load_appointments(self):
         appts = self.db.get_all_appointments()
-        self.appointments_table.setRowCount(len(appts))
         self.summary_labels["appointments"].setText(str(len(appts)))
-        for row_idx, a in enumerate(appts):
-            values = [
-                str(a.entity_id),
-                str(a.patient_id),
-                str(a.staff_id),
-                str(a.appointment_date),
-                a.reason,
-                a.status,
-            ]
-            for col_idx, val in enumerate(values):
-                self.appointments_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
-        self._apply_table_filter(self.appointments_table)
+        records = []
+        for a in appts:
+            records.append(
+                [
+                    str(a.entity_id),
+                    str(a.patient_id),
+                    str(a.staff_id),
+                    str(a.appointment_date),
+                    a.reason,
+                    a.status,
+                ]
+            )
+        self._set_table_records(self.appointments_table, records)
 
     # =========================================================
     # TAB 3: MEDICINES
@@ -480,10 +573,22 @@ class PRMSMainWindow(QMainWindow):
             form_layout.setColumnStretch(column, 1)
         layout.addWidget(form_group)
 
+        medicine_buttons = QHBoxLayout()
         btn_add = QPushButton("Add Medicine")
         btn_add.setObjectName("primaryButton")
         btn_add.clicked.connect(self.handle_add_medicine)
-        layout.addWidget(btn_add)
+        btn_update = QPushButton("Update Medicine")
+        btn_update.clicked.connect(self.handle_update_medicine)
+        btn_delete = QPushButton("Delete Medicine")
+        btn_delete.setObjectName("dangerButton")
+        btn_delete.clicked.connect(self.handle_delete_medicine)
+        btn_clear = QPushButton("Clear")
+        btn_clear.clicked.connect(self.clear_medicine_form)
+        medicine_buttons.addWidget(btn_add)
+        medicine_buttons.addWidget(btn_update)
+        medicine_buttons.addWidget(btn_delete)
+        medicine_buttons.addWidget(btn_clear)
+        layout.addLayout(medicine_buttons)
 
         self.medicines_table = QTableWidget()
         self._configure_data_table(self.medicines_table)
@@ -501,6 +606,7 @@ class PRMSMainWindow(QMainWindow):
         )
         for column, width in enumerate((72, 190, 145, 110, 145, 125, 260)):
             self.medicines_table.setColumnWidth(column, width)
+        self.medicines_table.cellClicked.connect(self.on_medicine_row_clicked)
         self.medicines_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
@@ -529,20 +635,78 @@ class PRMSMainWindow(QMainWindow):
                 description=self.m_desc.text(),
             )
             self.db.add_medicine(med)
-            for field in (self.m_name, self.m_category, self.m_strength, self.m_form, self.m_desc):
-                field.clear()
-            self.m_reorder.setValue(10)
-            self.refresh_all_data()
+            self.clear_medicine_form()
+            self.table_searches[self.medicines_table].clear()
+            self.load_medicines()
+            self.db.sync_sequence("medicines", "medicine_id")
+            self._show_last_table_page(self.medicines_table)
             QMessageBox.information(self, "Success", med.get_summary())
         except Exception as exc:
             QMessageBox.warning(self, "Medicine Error", str(exc))
 
+    def on_medicine_row_clicked(self, row: int, _col: int):
+        self.selected_medicine_id = int(
+            self.medicines_table.item(row, 0).text()
+        )
+        self.m_name.setText(self.medicines_table.item(row, 1).text())
+        self.m_category.setText(self.medicines_table.item(row, 2).text())
+        self.m_strength.setText(self.medicines_table.item(row, 3).text())
+        self.m_form.setText(self.medicines_table.item(row, 4).text())
+        self.m_reorder.setValue(int(self.medicines_table.item(row, 5).text()))
+        self.m_desc.setText(self.medicines_table.item(row, 6).text())
+
+    def clear_medicine_form(self):
+        self.selected_medicine_id = None
+        for field in (self.m_name, self.m_category, self.m_strength, self.m_form, self.m_desc):
+            field.clear()
+        self.m_reorder.setValue(10)
+
+    def handle_update_medicine(self):
+        if self.selected_medicine_id is None:
+            QMessageBox.warning(self, "No Selection", "Click a medicine row first.")
+            return
+        try:
+            med = Medicine(
+                medicine_id=self.selected_medicine_id,
+                medicine_name=self.m_name.text(),
+                category=self.m_category.text(),
+                strength=self.m_strength.text(),
+                dosage_form=self.m_form.text(),
+                reorder_level=self.m_reorder.value(),
+                description=self.m_desc.text(),
+            )
+            self.db.update_medicine(med)
+            self.registry.update_record(self.selected_medicine_id, med)
+            self.clear_medicine_form()
+            self.load_medicines()
+            QMessageBox.information(self, "Updated", "Medicine record updated.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Update Error", str(exc))
+
+    def handle_delete_medicine(self):
+        if self.selected_medicine_id is None:
+            QMessageBox.warning(self, "No Selection", "Click a medicine row first.")
+            return
+        confirm = QMessageBox.question(
+            self,
+            "Confirm Delete",
+            f"Delete Medicine #{self.selected_medicine_id}?",
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            try:
+                self.db.delete_medicine(self.selected_medicine_id)
+                self.registry.delete_record(self.selected_medicine_id, Medicine)
+                self.clear_medicine_form()
+                self.load_medicines()
+                QMessageBox.information(self, "Deleted", "Medicine record removed.")
+            except Exception as exc:
+                QMessageBox.warning(self, "Delete Error", str(exc))
+
     def load_medicines(self):
         meds = self.db.get_all_medicines()
-        self.medicines_table.setRowCount(len(meds))
         self.summary_labels["medicines"].setText(str(len(meds)))
-        for row_idx, m in enumerate(meds):
-            values = [
+        records = [
+            [
                 str(m.entity_id),
                 m.medicine_name,
                 m.category,
@@ -551,16 +715,16 @@ class PRMSMainWindow(QMainWindow):
                 str(m.reorder_level),
                 m.description,
             ]
-            for col_idx, val in enumerate(values):
-                self.medicines_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
-        self._apply_table_filter(self.medicines_table)
+            for m in meds
+        ]
+        self._set_table_records(self.medicines_table, records)
 
     def load_all_data(self):
         self.load_patients()
         self.load_appointments()
         self.load_medicines()
 
-    def refresh_all_data(self):
+    def refresh_all_data(self, reveal_table: QTableWidget | None = None):
         loaders = [
             ("Patients", self.load_patients),
             ("Appointments", self.load_appointments),
@@ -581,6 +745,10 @@ class PRMSMainWindow(QMainWindow):
                 loader()
             except Exception as exc:
                 errors.append(f"{label}: {exc}")
+
+        if reveal_table is not None:
+            self._show_last_table_page(reveal_table)
+
         if errors:
             QMessageBox.warning(
                 self,
@@ -588,10 +756,82 @@ class PRMSMainWindow(QMainWindow):
                 "Some records could not be refreshed:\n" + "\n".join(errors),
             )
 
-    def _apply_table_filter(self, table: QTableWidget):
+    def _set_table_records(self, table: QTableWidget, records: list[list[str]]):
+        if records and records[0]:
+            try:
+                numeric_ids = [int(record[0]) for record in records]
+                if len(numeric_ids) == len(records):
+                    records = [
+                        record
+                        for _, record in sorted(
+                            zip(numeric_ids, records),
+                            key=lambda item: item[0],
+                        )
+                    ]
+            except (TypeError, ValueError):
+                pass
+        self.table_records[table] = records
+        self.table_page_indices.setdefault(table, 0)
+        self._render_table_page(table)
+
+    def _matching_table_records(
+        self, table: QTableWidget, query: str | None = None
+    ) -> list[list[str]]:
         search = self.table_searches.get(table)
-        if search is not None:
-            self._filter_table(table, search.text())
+        if query is None:
+            query = search.text() if search is not None else ""
+        query = query.strip().casefold()
+        records = self.table_records.get(table, [])
+        if not query:
+            return records
+        return [
+            record
+            for record in records
+            if query in " ".join(record).casefold()
+        ]
+
+    def _render_table_page(self, table: QTableWidget, query: str | None = None):
+        records = self._matching_table_records(table, query)
+        page_count = max(1, (len(records) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        page_index = min(
+            max(self.table_page_indices.get(table, 0), 0), page_count - 1
+        )
+        self.table_page_indices[table] = page_index
+        start = page_index * self.PAGE_SIZE
+        page_records = records[start : start + self.PAGE_SIZE]
+
+        table.setRowCount(len(page_records))
+        for row_index, record in enumerate(page_records):
+            for column_index, value in enumerate(record):
+                table.setItem(
+                    row_index, column_index, QTableWidgetItem(value)
+                )
+
+        previous, page_label, next_button = self.table_page_controls[table]
+        previous.setEnabled(page_index > 0)
+        next_button.setEnabled(page_index + 1 < page_count)
+        if records:
+            page_label.setText(
+                f"{start + 1}-{start + len(page_records)} of {len(records)} "
+                f"(Page {page_index + 1}/{page_count})"
+            )
+        else:
+            page_label.setText("0 records (Page 1/1)")
+
+    def _show_last_table_page(self, table: QTableWidget):
+        records = self._matching_table_records(table)
+        self.table_page_indices[table] = max(
+            0, (len(records) - 1) // self.PAGE_SIZE
+        )
+        self._render_table_page(table)
+
+    def _search_table(self, table: QTableWidget, query: str):
+        self.table_page_indices[table] = 0
+        self._render_table_page(table, query)
+
+    def _change_table_page(self, table: QTableWidget, offset: int):
+        self.table_page_indices[table] = self.table_page_indices.get(table, 0) + offset
+        self._render_table_page(table)
 
     @staticmethod
     def _configure_data_table(table_widget: QTableWidget):
@@ -628,15 +868,25 @@ class PRMSMainWindow(QMainWindow):
         search.setPlaceholderText(placeholder)
         search.setClearButtonEnabled(True)
         search.textChanged.connect(
-            lambda text, current_table=table: self._filter_table(current_table, text)
+            lambda text, current_table=table: self._search_table(current_table, text)
         )
         heading.addWidget(search)
         self.table_searches[table] = search
-        refresh = QPushButton("Refresh")
-        refresh.clicked.connect(
-            lambda _checked=False, callback=refresh_callback:
-                self._refresh_page(callback)
+        previous = QPushButton("Previous")
+        previous.setEnabled(False)
+        previous.clicked.connect(
+            lambda: self._change_table_page(table, -1)
         )
+        page_label = QLabel("0 records (Page 1/1)")
+        next_button = QPushButton("Next")
+        next_button.setEnabled(False)
+        next_button.clicked.connect(lambda: self._change_table_page(table, 1))
+        heading.addWidget(previous)
+        heading.addWidget(page_label)
+        heading.addWidget(next_button)
+        self.table_page_controls[table] = (previous, page_label, next_button)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(lambda: self._refresh_page(refresh_callback))
         heading.addWidget(refresh)
         layout.addLayout(heading)
 
@@ -648,17 +898,6 @@ class PRMSMainWindow(QMainWindow):
             callback()
         except Exception as exc:
             QMessageBox.warning(self, "Refresh Error", str(exc))
-
-    @staticmethod
-    def _filter_table(table: QTableWidget, query: str):
-        search_text = query.strip().casefold()
-        for row in range(table.rowCount()):
-            row_text = " ".join(
-                table.item(row, column).text()
-                for column in range(table.columnCount())
-                if table.item(row, column) is not None
-            ).casefold()
-            table.setRowHidden(row, bool(search_text) and search_text not in row_text)
 
     def _build_database_table_tabs(self):
         managed_tables = {
@@ -726,14 +965,11 @@ class PRMSMainWindow(QMainWindow):
         columns, rows = self.db.get_table_data(schema_name, table_name)
         table_widget.setColumnCount(len(columns))
         table_widget.setHorizontalHeaderLabels(columns)
-        table_widget.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            for column_index, value in enumerate(row):
-                text = "" if value is None else str(value)
-                table_widget.setItem(
-                    row_index, column_index, QTableWidgetItem(text)
-                )
-        self._apply_table_filter(table_widget)
+        records = [
+            ["" if value is None else str(value) for value in row]
+            for row in rows
+        ]
+        self._set_table_records(table_widget, records)
         error_label = self.database_table_errors.pop((schema_name, table_name), None)
         if error_label is not None:
             error_label.hide()

@@ -18,10 +18,35 @@ class DatabaseManager:
             host=os.getenv("DB_HOST", "localhost"),
             port=os.getenv("DB_PORT", "5432"),
         )
+        self.sync_sequence("patients", "patient_id")
+        self.sync_sequence("appointments", "appointment_id")
+        self.sync_sequence("medicines", "medicine_id")
 
     def close(self):
         if self.conn and not self.conn.closed:
             self.conn.close()
+
+    def sync_sequence(self, table_name: str, id_column: str) -> None:
+        """Keep a SERIAL sequence aligned with existing table IDs."""
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    sql.SQL(
+                        "SELECT setval("
+                        "pg_get_serial_sequence(%s, %s), "
+                        "COALESCE((SELECT MAX({id_column}) FROM {table_name}), 1), "
+                        "(SELECT COUNT(*) > 0 FROM {table_name})"
+                        ");"
+                    ).format(
+                        id_column=sql.Identifier(id_column),
+                        table_name=sql.Identifier(table_name),
+                    ),
+                    (table_name, id_column),
+                )
+                self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     # ---------------- PATIENTS CRUD ----------------
     def get_all_patients(self) -> list[Patient]:
@@ -37,6 +62,7 @@ class DatabaseManager:
             return [Patient.from_db_row(row) for row in cur.fetchall()]
 
     def add_patient(self, patient: Patient) -> int:
+        self.sync_sequence("patients", "patient_id")
         query = """
             INSERT INTO patients (
                 first_name, last_name, date_of_birth, gender, phone,
@@ -108,6 +134,7 @@ class DatabaseManager:
             with self.conn.cursor() as cur:
                 cur.execute("DELETE FROM patients WHERE patient_id = %s;", (patient_id,))
                 self.conn.commit()
+            self.sync_sequence("patients", "patient_id")
         except Exception:
             self.conn.rollback()
             raise
@@ -125,6 +152,7 @@ class DatabaseManager:
             return [Appointment.from_db_row(row) for row in cur.fetchall()]
 
     def add_appointment(self, appt: Appointment) -> int:
+        self.sync_sequence("appointments", "appointment_id")
         query = """
             INSERT INTO appointments (patient_id, staff_id, appointment_date, reason, status)
             VALUES (%s, %s, %s, %s, %s)
@@ -151,6 +179,47 @@ class DatabaseManager:
             self.conn.rollback()
             raise
 
+    def update_appointment(self, appt: Appointment) -> None:
+        query = """
+            UPDATE appointments
+            SET patient_id = %s,
+                staff_id = %s,
+                appointment_date = %s,
+                reason = %s,
+                status = %s
+            WHERE appointment_id = %s;
+        """
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    query,
+                    (
+                        appt.patient_id,
+                        appt.staff_id,
+                        appt.appointment_date,
+                        appt.reason,
+                        appt.status,
+                        appt.entity_id,
+                    ),
+                )
+                self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def delete_appointment(self, appointment_id: int) -> None:
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM appointments WHERE appointment_id = %s;",
+                    (appointment_id,),
+                )
+                self.conn.commit()
+            self.sync_sequence("appointments", "appointment_id")
+        except Exception:
+            self.conn.rollback()
+            raise
+
     # ---------------- MEDICINES CRUD ----------------
     def get_all_medicines(self) -> list[Medicine]:
         query = """
@@ -164,6 +233,7 @@ class DatabaseManager:
             return [Medicine.from_db_row(row) for row in cur.fetchall()]
 
     def add_medicine(self, med: Medicine) -> int:
+        self.sync_sequence("medicines", "medicine_id")
         query = """
             INSERT INTO medicines (
                 medicine_name, category, strength, dosage_form, reorder_level, description
@@ -189,6 +259,49 @@ class DatabaseManager:
                 self.conn.commit()
                 med.entity_id = new_id
                 return new_id
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def update_medicine(self, med: Medicine) -> None:
+        query = """
+            UPDATE medicines
+            SET medicine_name = %s,
+                category = %s,
+                strength = %s,
+                dosage_form = %s,
+                reorder_level = %s,
+                description = %s
+            WHERE medicine_id = %s;
+        """
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    query,
+                    (
+                        med.medicine_name,
+                        med.category or None,
+                        med.strength or None,
+                        med.dosage_form,
+                        med.reorder_level,
+                        med.description or None,
+                        med.entity_id,
+                    ),
+                )
+                self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def delete_medicine(self, medicine_id: int) -> None:
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM medicines WHERE medicine_id = %s;",
+                    (medicine_id,),
+                )
+                self.conn.commit()
+            self.sync_sequence("medicines", "medicine_id")
         except Exception:
             self.conn.rollback()
             raise
@@ -229,11 +342,51 @@ class DatabaseManager:
                 if not columns:
                     return [], []
 
+                cur.execute(
+                    """
+                    SELECT kcu.column_name
+                    FROM information_schema.table_constraints tc
+                    JOIN information_schema.key_column_usage kcu
+                      ON tc.constraint_name = kcu.constraint_name
+                     AND tc.table_schema = kcu.table_schema
+                     AND tc.table_name = kcu.table_name
+                    WHERE tc.constraint_type = 'PRIMARY KEY'
+                      AND tc.table_schema = %s
+                      AND tc.table_name = %s
+                    ORDER BY kcu.ordinal_position;
+                    """,
+                    (schema_name, table_name),
+                )
+                primary_keys = [row[0] for row in cur.fetchall()]
+
+                order_column = next(
+                    (
+                        column
+                        for column in primary_keys
+                        if column in columns
+                    ),
+                    None,
+                )
+                if order_column is None:
+                    order_column = next(
+                        (
+                            column
+                            for column in columns
+                            if column.lower().endswith("_id")
+                        ),
+                        None,
+                    )
+
                 query = sql.SQL("SELECT {} FROM {}.{}").format(
                     sql.SQL(", ").join(sql.Identifier(column) for column in columns),
                     sql.Identifier(schema_name),
                     sql.Identifier(table_name),
                 )
+                if order_column is not None:
+                    query = sql.SQL("{} ORDER BY {} ASC").format(
+                        query,
+                        sql.Identifier(order_column),
+                    )
                 cur.execute(query)
                 return columns, cur.fetchall()
         except Exception:

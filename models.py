@@ -97,7 +97,14 @@ class Person(RecordEntity):
         }
 
 
-class Patient(Person):
+class AuditableMixin:
+    """Optional audit behavior for domain entities (multiple inheritance example)."""
+
+    def get_audit_summary(self) -> str:
+        return f"{self.__class__.__name__} #{getattr(self, 'entity_id', None) or 'NEW'}"
+
+
+class Patient(AuditableMixin, Person):
     """Represents a row in the 'patients' table."""
 
     VALID_GENDERS: tuple[str, ...] = (
@@ -425,13 +432,34 @@ class PRMSRegistry:
     """In-memory index of records currently loaded or changed by the GUI."""
 
     def __init__(self):
-        self._records: dict[int, RecordEntity] = {}
+        self._records: dict[tuple[type, int], RecordEntity] = {}
 
     def add_record(self, entity_id: int, record: RecordEntity) -> None:
-        self._records[entity_id] = record
+        self._records[(type(record), entity_id)] = record
 
     def update_record(self, entity_id: int, record: RecordEntity) -> None:
-        self._records[entity_id] = record
+        self._records[(type(record), entity_id)] = record
 
-    def delete_record(self, entity_id: int) -> None:
-        self._records.pop(entity_id, None)
+    def delete_record(
+        self,
+        entity_id: int,
+        record_type: type[RecordEntity] | None = None,
+    ) -> None:
+        for key in list(self._records):
+            record_class, record_id = key
+            if record_id == entity_id and (
+                record_type is None or issubclass(record_class, record_type)
+            ):
+                self._records.pop(key, None)
+
+    def get_records(self, record_type: type[RecordEntity] | None = None) -> list[RecordEntity]:
+        if record_type is None:
+            return list(self._records.values())
+        return [
+            record
+            for (record_class, _), record in self._records.items()
+            if issubclass(record_class, record_type)
+        ]
+
+    def display_records(self, record_type: type[RecordEntity] | None = None) -> list[str]:
+        return [record.get_summary() for record in self.get_records(record_type)]
