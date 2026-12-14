@@ -19,6 +19,8 @@ from PyQt6.QtWidgets import (
     QLabel,
     QFrame,
     QGroupBox,
+    QScrollArea,
+    QSizePolicy,
 )
 from PyQt6.QtCore import Qt
 from models import Patient, Appointment, Medicine, PRMSRegistry
@@ -146,22 +148,40 @@ class PRMSMainWindow(QMainWindow):
         self.summary_labels: dict[tuple[str, str], QLabel] = {}
         self.summary_cards: dict[tuple[str, str], QFrame] = {}
         self.summary_details: dict[tuple[str, str], QLabel] = {}
-        summary_grid = QGridLayout()
-        summary_grid.setHorizontalSpacing(10)
-        summary_grid.setVerticalSpacing(8)
-        summary_grid.setContentsMargins(0, 0, 0, 0)
+        summary_scroll = QScrollArea()
+        summary_scroll.setObjectName("summaryScrollArea")
+        summary_scroll.setWidgetResizable(True)
+        summary_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        summary_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        summary_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        summary_scroll.setFixedHeight(72)
+
+        summary_content = QWidget()
+        summary_row = QHBoxLayout(summary_content)
+        summary_row.setContentsMargins(0, 0, 0, 0)
+        summary_row.setSpacing(8)
         for index, (schema_name, table_name) in enumerate(self.database_tables):
             key = (schema_name, table_name)
             card = QFrame()
             card.setObjectName("dashboardStatCard")
             card.setProperty("accent", index % 5)
-            card.setMinimumHeight(64)
+            card.setMinimumSize(132, 56)
+            card.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed,
+            )
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(12, 8, 12, 8)
+            card_layout.setContentsMargins(9, 5, 7, 5)
             card_layout.setSpacing(2)
 
             name = QLabel(table_name.replace("_", " ").title())
             name.setObjectName("dashboardCardTitle")
+            name.setToolTip(f"{schema_name}.{table_name}")
+            name.setWordWrap(False)
             if schema_name != "public":
                 name.setText(f"{name.text()}  /  {schema_name}")
             count_row = QHBoxLayout()
@@ -175,15 +195,12 @@ class PRMSMainWindow(QMainWindow):
             card_layout.addWidget(name)
             card_layout.addLayout(count_row)
 
-            row, column = divmod(index, 5)
-            summary_grid.addWidget(card, row, column)
+            summary_row.addWidget(card)
             self.summary_labels[key] = count
             self.summary_cards[key] = card
             self.summary_details[key] = detail
-        parent_layout.addLayout(summary_grid)
-
-        for column in range(5):
-            summary_grid.setColumnStretch(column, 1)
+        summary_scroll.setWidget(summary_content)
+        parent_layout.addWidget(summary_scroll)
 
     def refresh_dashboard_summary(self) -> list[str]:
         errors = []

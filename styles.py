@@ -68,16 +68,16 @@ QLabel#dashboardTotal {
 }
 QLabel#dashboardCardTitle {
     color: #49616D;
-    font-size: 8pt;
+    font-size: 7pt;
     font-weight: 700;
 }
 QLabel#dashboardCardDetail {
     color: #72858E;
-    font-size: 8pt;
+    font-size: 7pt;
 }
 QLabel#statValue {
     color: #173C4B;
-    font-size: 16pt;
+    font-size: 14pt;
     font-weight: 700;
 }
 QLabel#statLabel {
