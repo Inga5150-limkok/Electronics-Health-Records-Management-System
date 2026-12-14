@@ -45,14 +45,36 @@ QLabel#headerDate {
     font-size: 9pt;
 }
 
-QFrame#patientsStatCard, QFrame#appointmentsStatCard, QFrame#medicinesStatCard {
+QFrame#dashboardStatCard {
     background-color: #FFFFFF;
     border: 1px solid #DCE7EA;
     border-radius: 10px;
 }
-QFrame#patientsStatCard { border-left: 4px solid #0D9488; }
-QFrame#appointmentsStatCard { border-left: 4px solid #4B83D1; }
-QFrame#medicinesStatCard { border-left: 4px solid #DB9C36; }
+QFrame#dashboardStatCard[accent="0"] { border-left: 4px solid #0D9488; }
+QFrame#dashboardStatCard[accent="1"] { border-left: 4px solid #4B83D1; }
+QFrame#dashboardStatCard[accent="2"] { border-left: 4px solid #DB9C36; }
+QFrame#dashboardStatCard[accent="3"] { border-left: 4px solid #8756B2; }
+QFrame#dashboardStatCard[accent="4"] { border-left: 4px solid #D76D5B; }
+QLabel#dashboardTitle {
+    color: #173C4B;
+    font-size: 9pt;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+QLabel#dashboardTotal {
+    color: #087E78;
+    font-size: 9pt;
+    font-weight: 700;
+}
+QLabel#dashboardCardTitle {
+    color: #49616D;
+    font-size: 8pt;
+    font-weight: 700;
+}
+QLabel#dashboardCardDetail {
+    color: #72858E;
+    font-size: 8pt;
+}
 QLabel#statValue {
     color: #173C4B;
     font-size: 16pt;

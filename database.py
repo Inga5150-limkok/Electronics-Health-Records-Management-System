@@ -322,6 +322,19 @@ class DatabaseManager:
             self.conn.rollback()
             raise
 
+    def get_table_count(self, schema_name: str, table_name: str) -> int:
+        query = sql.SQL("SELECT COUNT(*) FROM {}.{}").format(
+            sql.Identifier(schema_name),
+            sql.Identifier(table_name),
+        )
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(query)
+                return int(cur.fetchone()[0])
+        except Exception:
+            self.conn.rollback()
+            raise
+
     def get_table_data(
         self, schema_name: str, table_name: str
     ) -> tuple[list[str], list[tuple]]:

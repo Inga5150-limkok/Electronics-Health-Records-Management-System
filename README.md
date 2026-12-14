@@ -18,6 +18,7 @@ This project follows Digital Public Goods principles by using open-source techno
 - Add and view appointments.
 - Add and view medicines.
 - Update and delete patient, appointment, and medicine records.
+- Show live per-table record totals and an overall database record count on the dashboard.
 - Refresh displayed tables from the connected PostgreSQL database.
 - Search and paginate displayed record tables; searches apply across all loaded rows.
 - Browse other tables in the connected PostgreSQL database.

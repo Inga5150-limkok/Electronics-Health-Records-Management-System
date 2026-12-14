@@ -48,6 +48,20 @@ class PRMSMainWindow(QMainWindow):
             )
             sys.exit(1)
 
+        try:
+            self.database_tables = self.db.get_database_tables()
+        except Exception as exc:
+            self.database_tables = [
+                ("public", "patients"),
+                ("public", "appointments"),
+                ("public", "medicines"),
+            ]
+            QMessageBox.warning(
+                self,
+                "Dashboard Summary Error",
+                f"Could not discover all database tables:\n{exc}",
+            )
+
         self.selected_patient_id: int | None = None
         self.selected_appointment_id: int | None = None
         self.selected_medicine_id: int | None = None
@@ -100,29 +114,7 @@ class PRMSMainWindow(QMainWindow):
         header_layout.addLayout(status_layout)
         main_layout.addWidget(header_frame)
 
-        summary_strip = QHBoxLayout()
-        summary_strip.setSpacing(10)
-        self.summary_labels = {}
-        for key, title_text in (
-            ("patients", "PATIENTS"),
-            ("appointments", "APPOINTMENTS"),
-            ("medicines", "MEDICINES"),
-        ):
-            card = QFrame()
-            card.setObjectName(f"{key}StatCard")
-            card_layout = QHBoxLayout(card)
-            card_layout.setContentsMargins(14, 5, 14, 5)
-            card_layout.setSpacing(9)
-            count = QLabel("—")
-            count.setObjectName("statValue")
-            label = QLabel(title_text)
-            label.setObjectName("statLabel")
-            card_layout.addWidget(count)
-            card_layout.addWidget(label)
-            card_layout.addStretch()
-            summary_strip.addWidget(card)
-            self.summary_labels[key] = count
-        main_layout.addLayout(summary_strip)
+        self._build_dashboard_summary(main_layout)
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -139,6 +131,99 @@ class PRMSMainWindow(QMainWindow):
 
     def _apply_theme(self):
         self.setStyleSheet(CLINICAL_TEAL_QSS)
+
+    def _build_dashboard_summary(self, parent_layout: QVBoxLayout):
+        heading = QHBoxLayout()
+        title = QLabel("DATABASE OVERVIEW")
+        title.setObjectName("dashboardTitle")
+        self.dashboard_total = QLabel("— total records")
+        self.dashboard_total.setObjectName("dashboardTotal")
+        heading.addWidget(title)
+        heading.addStretch()
+        heading.addWidget(self.dashboard_total)
+        parent_layout.addLayout(heading)
+
+        self.summary_labels: dict[tuple[str, str], QLabel] = {}
+        self.summary_cards: dict[tuple[str, str], QFrame] = {}
+        self.summary_details: dict[tuple[str, str], QLabel] = {}
+        summary_grid = QGridLayout()
+        summary_grid.setHorizontalSpacing(10)
+        summary_grid.setVerticalSpacing(8)
+        summary_grid.setContentsMargins(0, 0, 0, 0)
+        for index, (schema_name, table_name) in enumerate(self.database_tables):
+            key = (schema_name, table_name)
+            card = QFrame()
+            card.setObjectName("dashboardStatCard")
+            card.setProperty("accent", index % 5)
+            card.setMinimumHeight(64)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(12, 8, 12, 8)
+            card_layout.setSpacing(2)
+
+            name = QLabel(table_name.replace("_", " ").title())
+            name.setObjectName("dashboardCardTitle")
+            if schema_name != "public":
+                name.setText(f"{name.text()}  /  {schema_name}")
+            count_row = QHBoxLayout()
+            count = QLabel("—")
+            count.setObjectName("statValue")
+            detail = QLabel("records")
+            detail.setObjectName("dashboardCardDetail")
+            count_row.addWidget(count)
+            count_row.addWidget(detail)
+            count_row.addStretch()
+            card_layout.addWidget(name)
+            card_layout.addLayout(count_row)
+
+            row, column = divmod(index, 5)
+            summary_grid.addWidget(card, row, column)
+            self.summary_labels[key] = count
+            self.summary_cards[key] = card
+            self.summary_details[key] = detail
+        parent_layout.addLayout(summary_grid)
+
+        for column in range(5):
+            summary_grid.setColumnStretch(column, 1)
+
+    def refresh_dashboard_summary(self) -> list[str]:
+        errors = []
+        total_records = 0
+        counted_tables = 0
+        for key, count_label in self.summary_labels.items():
+            schema_name, table_name = key
+            try:
+                count = self.db.get_table_count(schema_name, table_name)
+                count_label.setText(f"{count:,}")
+                self.summary_details[key].setText(
+                    "record" if count == 1 else "records"
+                )
+                count_label.setToolTip(f"{count:,} records in {schema_name}.{table_name}")
+                self.summary_cards[key].setToolTip(
+                    f"{schema_name}.{table_name}: {count:,} records"
+                )
+                total_records += count
+                counted_tables += 1
+            except Exception as exc:
+                count_label.setText("!")
+                self.summary_details[key].setText("unavailable")
+                count_label.setToolTip(f"Could not count {schema_name}.{table_name}: {exc}")
+                errors.append(f"{schema_name}.{table_name}: {exc}")
+
+        total_text = f"{total_records:,} records counted across {counted_tables} tables"
+        if errors:
+            total_text += f" | {len(errors)} unavailable"
+        self.dashboard_total.setText(total_text)
+        return errors
+
+    def _refresh_dashboard_after_write(self):
+        errors = self.refresh_dashboard_summary()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Dashboard Summary Error",
+                "Record saved, but some table totals could not be refreshed:\n"
+                + "\n".join(errors),
+            )
 
     # =========================================================
     # TAB 1: PATIENTS (FULL CRUD: CREATE, READ, UPDATE, DELETE)
@@ -279,6 +364,7 @@ class PRMSMainWindow(QMainWindow):
             self.clear_patient_form()
             self.table_searches[self.patients_table].clear()
             self.load_patients()
+            self._refresh_dashboard_after_write()
             self.db.sync_sequence("patients", "patient_id")
             self._show_last_table_page(self.patients_table)
             QMessageBox.information(self, "Success", f"Added {patient.get_summary()}")
@@ -305,6 +391,7 @@ class PRMSMainWindow(QMainWindow):
             self.registry.update_record(self.selected_patient_id, patient)
             self.clear_patient_form()
             self.load_patients()
+            self._refresh_dashboard_after_write()
             self._show_last_table_page(self.patients_table)
             QMessageBox.information(self, "Updated", f"Updated {patient.get_summary()}")
         except Exception as exc:
@@ -325,6 +412,7 @@ class PRMSMainWindow(QMainWindow):
                 self.registry.delete_record(self.selected_patient_id, Patient)
                 self.clear_patient_form()
                 self.load_patients()
+                self._refresh_dashboard_after_write()
                 self._show_last_table_page(self.patients_table)
                 QMessageBox.information(self, "Deleted", "Patient record removed.")
             except Exception as exc:
@@ -336,7 +424,6 @@ class PRMSMainWindow(QMainWindow):
 
     def load_patients(self):
         patients = self.db.get_all_patients()
-        self.summary_labels["patients"].setText(str(len(patients)))
         records = []
         for p in patients:
             if p.entity_id is not None:
@@ -451,6 +538,7 @@ class PRMSMainWindow(QMainWindow):
             self.clear_appointment_form()
             self.table_searches[self.appointments_table].clear()
             self.load_appointments()
+            self._refresh_dashboard_after_write()
             self.db.sync_sequence("appointments", "appointment_id")
             self._show_last_table_page(self.appointments_table)
             QMessageBox.information(self, "Success", appointment.get_summary())
@@ -494,6 +582,7 @@ class PRMSMainWindow(QMainWindow):
             self.registry.update_record(self.selected_appointment_id, appointment)
             self.clear_appointment_form()
             self.load_appointments()
+            self._refresh_dashboard_after_write()
             QMessageBox.information(self, "Updated", "Appointment record updated.")
         except Exception as exc:
             QMessageBox.warning(self, "Update Error", str(exc))
@@ -513,13 +602,13 @@ class PRMSMainWindow(QMainWindow):
                 self.registry.delete_record(self.selected_appointment_id, Appointment)
                 self.clear_appointment_form()
                 self.load_appointments()
+                self._refresh_dashboard_after_write()
                 QMessageBox.information(self, "Deleted", "Appointment record removed.")
             except Exception as exc:
                 QMessageBox.warning(self, "Delete Error", str(exc))
 
     def load_appointments(self):
         appts = self.db.get_all_appointments()
-        self.summary_labels["appointments"].setText(str(len(appts)))
         records = []
         for a in appts:
             records.append(
@@ -638,6 +727,7 @@ class PRMSMainWindow(QMainWindow):
             self.clear_medicine_form()
             self.table_searches[self.medicines_table].clear()
             self.load_medicines()
+            self._refresh_dashboard_after_write()
             self.db.sync_sequence("medicines", "medicine_id")
             self._show_last_table_page(self.medicines_table)
             QMessageBox.information(self, "Success", med.get_summary())
@@ -679,6 +769,7 @@ class PRMSMainWindow(QMainWindow):
             self.registry.update_record(self.selected_medicine_id, med)
             self.clear_medicine_form()
             self.load_medicines()
+            self._refresh_dashboard_after_write()
             QMessageBox.information(self, "Updated", "Medicine record updated.")
         except Exception as exc:
             QMessageBox.warning(self, "Update Error", str(exc))
@@ -698,13 +789,13 @@ class PRMSMainWindow(QMainWindow):
                 self.registry.delete_record(self.selected_medicine_id, Medicine)
                 self.clear_medicine_form()
                 self.load_medicines()
+                self._refresh_dashboard_after_write()
                 QMessageBox.information(self, "Deleted", "Medicine record removed.")
             except Exception as exc:
                 QMessageBox.warning(self, "Delete Error", str(exc))
 
     def load_medicines(self):
         meds = self.db.get_all_medicines()
-        self.summary_labels["medicines"].setText(str(len(meds)))
         records = [
             [
                 str(m.entity_id),
@@ -723,6 +814,13 @@ class PRMSMainWindow(QMainWindow):
         self.load_patients()
         self.load_appointments()
         self.load_medicines()
+        errors = self.refresh_dashboard_summary()
+        if errors:
+            QMessageBox.warning(
+                self,
+                "Dashboard Summary Error",
+                "Some table totals could not be loaded:\n" + "\n".join(errors),
+            )
 
     def refresh_all_data(self, reveal_table: QTableWidget | None = None):
         loaders = [
@@ -746,6 +844,7 @@ class PRMSMainWindow(QMainWindow):
             except Exception as exc:
                 errors.append(f"{label}: {exc}")
 
+        errors.extend(self.refresh_dashboard_summary())
         if reveal_table is not None:
             self._show_last_table_page(reveal_table)
 
@@ -896,6 +995,14 @@ class PRMSMainWindow(QMainWindow):
             return
         try:
             callback()
+            errors = self.refresh_dashboard_summary()
+            if errors:
+                QMessageBox.warning(
+                    self,
+                    "Dashboard Summary Error",
+                    "Some table totals could not be refreshed:\n"
+                    + "\n".join(errors),
+                )
         except Exception as exc:
             QMessageBox.warning(self, "Refresh Error", str(exc))
 
@@ -905,17 +1012,7 @@ class PRMSMainWindow(QMainWindow):
             ("public", "appointments"),
             ("public", "medicines"),
         }
-        try:
-            tables = self.db.get_database_tables()
-        except Exception as exc:
-            QMessageBox.warning(
-                self,
-                "Database Tables Error",
-                f"Could not list database tables:\n{exc}",
-            )
-            return
-
-        for schema_name, table_name in tables:
+        for schema_name, table_name in self.database_tables:
             if (schema_name, table_name) in managed_tables:
                 continue
 
